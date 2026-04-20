@@ -14,6 +14,10 @@ from .utils import float_to_hex, is_odd, base64_encode, handle_x_migration
 
 ON_DEMAND_FILE_REGEX = re.compile(
     r"""['|\"]{1}ondemand\.s['|\"]{1}:\s*['|\"]{1}([\w]*)['|\"]{1}""", flags=(re.VERBOSE | re.MULTILINE))
+# New webpack format: chunk names and hashes are in separate mappings
+# Step 1: find chunk ID for "ondemand.s" — pattern: CHUNK_ID:"ondemand.s"
+ON_DEMAND_CHUNK_ID_REGEX = re.compile(
+    r"""(\d+)\s*:\s*['"]ondemand\.s['"]""", flags=(re.VERBOSE | re.MULTILINE))
 INDICES_REGEX = re.compile(
     r"""(\(\w{1}\[(\d{1,2})\],\s*16\))+""", flags=(re.VERBOSE | re.MULTILINE))
 
@@ -42,7 +46,8 @@ class ClientTransaction:
         key_byte_indices = []
         response = self.validate_response(
             home_page_response) or self.home_page_response
-        on_demand_file = ON_DEMAND_FILE_REGEX.search(str(response))
+        response_str = str(response)
+        on_demand_file = ON_DEMAND_FILE_REGEX.search(response_str)
         if on_demand_file:
             on_demand_file_url = f"https://abs.twimg.com/responsive-web/client-web/ondemand.s.{on_demand_file.group(1)}a.js"
             on_demand_file_response = await session.request(method="GET", url=on_demand_file_url, headers=headers)
@@ -50,6 +55,30 @@ class ClientTransaction:
                 str(on_demand_file_response.text))
             for item in key_byte_indices_match:
                 key_byte_indices.append(item.group(2))
+        if not key_byte_indices:
+            # Fallback: new webpack format where chunk names and hashes are
+            # in separate mappings (CHUNK_ID:"ondemand.s" + CHUNK_ID:"HASH")
+            chunk_id_match = ON_DEMAND_CHUNK_ID_REGEX.search(response_str)
+            if chunk_id_match:
+                chunk_id = chunk_id_match.group(1)
+                # Find the hash for this chunk ID in the hash mapping
+                hash_regex = re.compile(
+                    rf"""{chunk_id}\s*:\s*['"]([a-f0-9]+)['"]""")
+                for hash_match in hash_regex.finditer(response_str):
+                    candidate = hash_match.group(1)
+                    # Skip the chunk name mapping itself (not a hex hash)
+                    if candidate == "ondemand":
+                        continue
+                    on_demand_file_url = f"https://abs.twimg.com/responsive-web/client-web/ondemand.s.{candidate}a.js"
+                    on_demand_file_response = await session.request(
+                        method="GET", url=on_demand_file_url, headers=headers)
+                    if on_demand_file_response.status_code == 200:
+                        key_byte_indices_match = INDICES_REGEX.finditer(
+                            str(on_demand_file_response.text))
+                        for item in key_byte_indices_match:
+                            key_byte_indices.append(item.group(2))
+                        if key_byte_indices:
+                            break
         if not key_byte_indices:
             raise Exception("Couldn't get KEY_BYTE indices")
         key_byte_indices = list(map(int, key_byte_indices))
