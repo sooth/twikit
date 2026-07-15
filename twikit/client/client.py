@@ -193,8 +193,23 @@ class Client:
             elif status_code == 408:
                 raise RequestTimeout(message, headers=response.headers)
             elif status_code == 429:
-                if await self._get_user_state() == 'suspended':
-                    raise AccountSuspended(message, headers=response.headers)
+                # The suspension check issues its own API request; when the
+                # whole account is rate-limited that request also 429s and
+                # would recurse (request -> _get_user_state -> request -> ...)
+                # until RecursionError. Guard against re-entry and treat any
+                # failure of the check itself as a plain rate limit so the
+                # original 429 (with its x-rate-limit-reset headers) wins.
+                if not getattr(self, '_checking_user_state', False):
+                    self._checking_user_state = True
+                    try:
+                        if await self._get_user_state() == 'suspended':
+                            raise AccountSuspended(message, headers=response.headers)
+                    except (AccountSuspended, AccountLocked):
+                        raise
+                    except Exception:
+                        pass
+                    finally:
+                        self._checking_user_state = False
                 raise TooManyRequests(message, headers=response.headers)
             elif 500 <= status_code < 600:
                 raise ServerError(message, headers=response.headers)
