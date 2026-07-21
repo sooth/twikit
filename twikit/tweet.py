@@ -567,18 +567,34 @@ def tweet_from_data(client: Client, data: dict) -> Tweet:
         return None
     tweet_data = tweet_data_[0]
 
-    if tweet_data.get('__typename') == 'TweetTombstone':
+    # Incomplete / unavailable GraphQL shapes — skip rather than KeyError.
+    # TweetWithVisibilityResults is unwrapped via the nested 'tweet' key below.
+    if tweet_data.get('__typename') in ('TweetTombstone', 'TweetUnavailable'):
         return None
     if 'tweet' in tweet_data:
         tweet_data = tweet_data['tweet']
+    if not isinstance(tweet_data, dict):
+        return None
+    if tweet_data.get('__typename') in ('TweetTombstone', 'TweetUnavailable'):
+        return None
     if 'core' not in tweet_data:
         return None
-    if 'result' not in tweet_data['core']['user_results']:
+    if 'result' not in tweet_data['core'].get('user_results', {}):
         return None
     if 'legacy' not in tweet_data:
         return None
 
     user_data = tweet_data['core']['user_results']['result']
+    # Author may be UserUnavailable / withheld with no legacy block — that used
+    # to raise KeyError: 'legacy' inside User.__init__ and abort the whole
+    # timeline parse (e.g. one RT of a deleted account kills get_user_tweets).
+    if not isinstance(user_data, dict):
+        return None
+    if user_data.get('__typename') == 'UserUnavailable':
+        return None
+    if 'legacy' not in user_data or 'rest_id' not in user_data:
+        return None
+
     return Tweet(client, tweet_data, User(client, user_data))
 
 

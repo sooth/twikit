@@ -1951,7 +1951,11 @@ class Client:
                 tweets = item['content']['items']
                 replies = []
                 for reply in tweets[1:]:
-                    tweet_object = tweet_from_data(self, reply)
+                    try:
+                        tweet_object = tweet_from_data(self, reply)
+                    except KeyError:
+                        # Partial GraphQL payload — skip this reply, keep the rest.
+                        tweet_object = None
                     if tweet_object is None:
                         continue
                     replies.append(tweet_object)
@@ -1959,7 +1963,11 @@ class Client:
             else:
                 replies = None
 
-            tweet = tweet_from_data(self, item)
+            try:
+                tweet = tweet_from_data(self, item)
+            except KeyError:
+                # Match search_tweet: one bad entry must not abort the whole page.
+                tweet = None
             if tweet is None:
                 continue
             tweet.replies = replies
